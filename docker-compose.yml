@@ -1,0 +1,14 @@
+services:
+  vuln:
+    build: .
+    command: python api/app.py
+    ports:
+      - "5000:5000"
+
+  fixed:
+    build: .
+    command: python api/app_fixed.py
+    environment:
+      JWT_SECRET: dev-secret-please-change-32bytes-min
+    ports:
+      - "5001:5001"
