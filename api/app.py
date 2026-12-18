@@ -73,6 +73,7 @@ def register():
     return jsonify(id=uid, username=username), 201
 
 
+# VULN (API2/API4): no rate limit, no lockout, no CAPTCHA.
 @app.route("/login", methods=["POST"])
 def login():
     data = request.get_json(silent=True) or {}
@@ -108,6 +109,63 @@ def me():
             "SELECT id, username, email, role FROM users WHERE id=?", (uid,)
         ).fetchone()
     return jsonify(dict(row))
+
+
+
+# ===========================================================================
+# PHASE 2 - Additional vulnerable endpoints
+# ===========================================================================
+
+@app.route("/users/<int:uid>", methods=["PUT"])
+@jwt_required()
+def update_user(uid):
+    """VULN (API6 mass assignment / API3): no ownership check, accepts any
+    field name -> can set role='admin'. Dynamic SQL from user keys."""
+    data = request.get_json(silent=True) or {}
+    if not data:
+        return jsonify(error="empty body"), 400
+    set_clause = ", ".join(k + " = ?" for k in data.keys())
+    values = list(data.values()) + [uid]
+    with get_db() as conn:
+        conn.execute("UPDATE users SET " + set_clause + " WHERE id = ?", values)
+    return jsonify(ok=True, updated=list(data.keys()))
+
+
+@app.route("/search", methods=["GET"])
+@jwt_required()
+def search():
+    """VULN (SQLi): query parameter interpolated straight into SQL.
+    Try: /search?q=' OR 1=1 --"""
+    q = request.args.get("q", "")
+    sql = "SELECT id, username, email, role FROM users WHERE username LIKE '%" + q + "%'"
+    with get_db() as conn:
+        rows = conn.execute(sql).fetchall()
+    return jsonify([dict(r) for r in rows])
+
+
+@app.route("/fetch", methods=["GET"])
+@jwt_required()
+def fetch():
+    """VULN (API7 SSRF): fetches any URL the server can reach."""
+    import urllib.request
+    url = request.args.get("url", "")
+    if not url:
+        return jsonify(error="url required"), 400
+    try:
+        with urllib.request.urlopen(url, timeout=5) as r:
+            body = r.read(2048).decode("utf-8", errors="replace")
+        return jsonify(url=url, body=body)
+    except Exception as e:
+        return jsonify(error=str(e)), 502
+
+
+@app.route("/admin/users", methods=["GET"])
+@jwt_required()
+def admin_users():
+    """VULN (API5 BFLA): only checks that a token is present, not role=admin."""
+    with get_db() as conn:
+        rows = conn.execute("SELECT * FROM users").fetchall()
+    return jsonify([dict(r) for r in rows])
 
 
 if __name__ == "__main__":
